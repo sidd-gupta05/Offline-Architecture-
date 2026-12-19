@@ -1,6 +1,14 @@
 import { io, type Socket } from 'socket.io-client';
 import { db } from '../db/dexie';
 
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE_URL}${normalized}`;
+}
+
 export interface DeviceCredentials {
   deviceCode: string;
   deviceSecret: string;
@@ -104,7 +112,7 @@ export async function apiFetch<T = unknown>(
     headers.set('authorization', `Bearer ${auth.accessToken}`);
   }
 
-  let response = await fetch(url, {
+  let response = await fetch(apiUrl(url), {
     ...options,
     headers,
     credentials: 'include',
@@ -115,7 +123,7 @@ export async function apiFetch<T = unknown>(
     const refreshed = await attemptTokenRefresh(auth, device);
     if (refreshed) {
       headers.set('authorization', `Bearer ${refreshed.accessToken}`);
-      response = await fetch(url, { ...options, headers, credentials: 'include' });
+      response = await fetch(apiUrl(url), { ...options, headers, credentials: 'include' });
     }
   }
 
@@ -142,7 +150,7 @@ async function attemptTokenRefresh(
   device: DeviceCredentials
 ): Promise<StoredAuthSession | null> {
   try {
-    const res = await fetch('/api/v1/auth/refresh', {
+    const res = await fetch(apiUrl('/api/v1/auth/refresh'), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -177,7 +185,7 @@ export async function connectLocalSocket(onEvent: (eventName: string, data: unkn
     socketInstance.disconnect();
   }
 
-  socketInstance = io('/', {
+  socketInstance = io(API_BASE_URL || '/', {
     path: '/socket.io',
     auth: {
       token: auth.accessToken,

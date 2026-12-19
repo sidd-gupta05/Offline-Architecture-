@@ -16,10 +16,14 @@ const REFRESH_COOKIE_NAME = 'parking_refresh_token';
 
 function setRefreshCookie(res: Response, token: string, ttlDays: number): void {
   const env = getEnv();
+  const isSecure =
+    env.CROSS_ORIGIN_COOKIES ||
+    env.NODE_ENV === 'production' ||
+    env.LOCAL_ORIGIN_URL.startsWith('https://');
   res.cookie(REFRESH_COOKIE_NAME, token, {
     httpOnly: true,
-    secure: env.NODE_ENV === 'production' || env.LOCAL_ORIGIN_URL.startsWith('https://'),
-    sameSite: 'strict',
+    secure: isSecure,
+    sameSite: env.CROSS_ORIGIN_COOKIES ? 'none' : 'strict',
     path: '/api/v1/auth',
     maxAge: ttlDays * 24 * 60 * 60 * 1000,
   });

@@ -5,7 +5,7 @@ import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, CameraOff, Search, Printer, QrCode, AlertTriangle } from 'lucide-react';
 import { buildPermanentQRUrl, calculateParkingFee, parseQRInput } from '@parking/shared';
 import { db } from '../../db/dexie';
-import { apiFetch } from '../../api/client';
+import { apiFetch, apiUrl } from '../../api/client';
 import { Badge, Button, Card, CardContent, CardHeader, Input } from '../../components/ui';
 import { QRImage } from '../../components/QRDisplay';
 
@@ -38,7 +38,7 @@ export function QRPage() {
 
     if (parsed.kind === 'PERMANENT_FACILITY') {
       try {
-        const res = await fetch(`/api/v1/qr/facility/${encodeURIComponent(parsed.publicToken)}`);
+        const res = await fetch(apiUrl(`/api/v1/qr/facility/${encodeURIComponent(parsed.publicToken)}`));
         if (res.ok) {
           const json = (await res.json()) as Record<string, unknown>;
           setResolved({ source: 'LOCAL_SERVER', kind: 'PERMANENT_FACILITY', data: json });
@@ -73,7 +73,7 @@ export function QRPage() {
 
     if (parsed.kind === 'PERMANENT_ZONE') {
       try {
-        const res = await fetch(`/api/v1/qr/zone/${encodeURIComponent(parsed.publicToken)}`);
+        const res = await fetch(apiUrl(`/api/v1/qr/zone/${encodeURIComponent(parsed.publicToken)}`));
         if (res.ok) {
           const json = (await res.json()) as Record<string, unknown>;
           setResolved({ source: 'LOCAL_SERVER', kind: 'PERMANENT_ZONE', data: json });

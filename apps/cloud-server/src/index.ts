@@ -5,8 +5,9 @@ async function bootstrap() {
   const env = getCloudEnv();
   const app = createCloudApp();
 
-  const server = app.listen(env.CLOUD_SERVER_PORT, '0.0.0.0', () => {
-    console.log(`Central Cloud Sync Server listening on port ${env.CLOUD_SERVER_PORT}`);
+  const listenPort = env.PORT ?? env.CLOUD_SERVER_PORT;
+  const server = app.listen(listenPort, '0.0.0.0', () => {
+    console.log(`Central Cloud Sync Server listening on port ${listenPort}`);
   });
 
   const shutdown = async () => {

@@ -12,7 +12,7 @@ import {
   Cloud,
 } from 'lucide-react';
 import { db } from '../../db/dexie';
-import { apiFetch } from '../../api/client';
+import { apiFetch, apiUrl } from '../../api/client';
 import { syncEngine, type SyncStatusState } from '../../sync/syncEngine';
 import { Badge, Card, CardContent, CardHeader } from '../../components/ui';
 
@@ -96,7 +96,7 @@ export function DashboardPage() {
       if (!syncState.localServerReachable) return;
       try {
         const [health, overview] = await Promise.all([
-          fetch('/api/v1/health').then((r) => r.json()) as Promise<{
+          fetch(apiUrl('/api/v1/health')).then((r) => r.json()) as Promise<{
             status: string;
             database: { ok: boolean };
             storage: { driver: string };

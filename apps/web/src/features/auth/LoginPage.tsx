@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { KeyRound } from 'lucide-react';
 import {
+  apiUrl,
   ensureDeviceCredentials,
   rotateDeviceCredentials,
   setStoredAuth,
@@ -18,7 +19,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (session: StoredAuthSess
   const [loading, setLoading] = useState(false);
 
   async function attemptLogin(device: { deviceCode: string; deviceSecret: string }) {
-    return fetch('/api/v1/auth/login', {
+    return fetch(apiUrl('/api/v1/auth/login'), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

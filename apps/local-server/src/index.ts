@@ -28,23 +28,26 @@ async function bootstrap() {
 
   startCloudSyncLoop();
 
-  const backupTask = cron.schedule(env.BACKUP_CRON_SCHEDULE, async () => {
-    try {
-      const res = await runDatabaseBackup();
-      console.log(`Scheduled DB backup created: ${res.filePath} (${res.sizeBytes} bytes)`);
-    } catch (err) {
-      console.error('Scheduled DB backup failed:', (err as Error).message);
-    }
-  });
+  const backupTask = env.ENABLE_LOCAL_CRON_BACKUPS
+    ? cron.schedule(env.BACKUP_CRON_SCHEDULE, async () => {
+        try {
+          const res = await runDatabaseBackup();
+          console.log(`Scheduled DB backup created: ${res.filePath} (${res.sizeBytes} bytes)`);
+        } catch (err) {
+          console.error('Scheduled DB backup failed:', (err as Error).message);
+        }
+      })
+    : null;
 
-  server.listen(env.LOCAL_SERVER_PORT, '0.0.0.0', () => {
-    console.log(`Basement Local Parking Server listening on port ${env.LOCAL_SERVER_PORT}`);
+  const listenPort = env.PORT ?? env.LOCAL_SERVER_PORT;
+  server.listen(listenPort, '0.0.0.0', () => {
+    console.log(`Basement Local Parking Server listening on port ${listenPort}`);
   });
 
   const shutdown = async () => {
     console.log('Shutting down local server gracefully...');
     stopCloudSyncLoop();
-    backupTask.stop();
+    backupTask?.stop();
     server.close(async () => {
       await getPrismaClient().$disconnect();
       process.exit(0);

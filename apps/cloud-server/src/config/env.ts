@@ -7,6 +7,7 @@ dotenv.config();
 
 const cloudEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().positive().optional(),
   CLOUD_SERVER_PORT: z.coerce.number().int().positive().default(5000),
   CLOUD_DATABASE_URL: z.string().min(1),
   CLOUD_FACILITY_API_KEY: z.string().min(16),

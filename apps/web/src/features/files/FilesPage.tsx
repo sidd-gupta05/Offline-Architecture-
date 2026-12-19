@@ -5,7 +5,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { db, type LocalFileMetadata } from '../../db/dexie';
 import { assembleLocalFileBlob, stageOfflineFile } from '../../db/offlineMutations';
-import { getDeviceCredentials, getStoredAuth } from '../../api/client';
+import { apiUrl, getDeviceCredentials, getStoredAuth } from '../../api/client';
 import { syncEngine } from '../../sync/syncEngine';
 import { Badge, Button, Card, CardContent, CardHeader, Select, SyncStatePill } from '../../components/ui';
 
@@ -68,7 +68,7 @@ export function FilesPage() {
       try {
         const auth = await getStoredAuth();
         const device = await getDeviceCredentials();
-        const res = await fetch(`/api/v1/files/${fileMeta.id}/content`, {
+        const res = await fetch(apiUrl(`/api/v1/files/${fileMeta.id}/content`), {
           headers: {
             ...(auth ? { authorization: `Bearer ${auth.accessToken}` } : {}),
             ...(device

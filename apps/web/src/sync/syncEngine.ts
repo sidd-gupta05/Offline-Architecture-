@@ -1,6 +1,6 @@
 import { calculateNextRetryDelayMs, ENTITY_SYNC_PRIORITY } from '@parking/shared';
 import { db, type OutboxItem } from '../db/dexie';
-import { apiFetch, getDeviceCredentials, getStoredAuth } from '../api/client';
+import { apiFetch, apiUrl, getDeviceCredentials, getStoredAuth } from '../api/client';
 
 export interface SyncStatusState {
   browserOnline: boolean;
@@ -111,7 +111,7 @@ class OfflineSyncEngine {
 
   async probeLocalServer(): Promise<boolean> {
     try {
-      const res = await fetch('/api/v1/health', {
+      const res = await fetch(apiUrl('/api/v1/health'), {
         method: 'GET',
         signal: AbortSignal.timeout(3000),
       });
