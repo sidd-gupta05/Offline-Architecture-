@@ -3,7 +3,7 @@ services:
     name: parking-local-api
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run db:generate && npm --workspace=@parking/shared run build && npm --workspace=@parking/database run build && npm --workspace=@parking/local-server run build
+    buildCommand: npm ci --include=dev && npm run db:generate && npm --workspace=@parking/shared run build && npm --workspace=@parking/database run build && npm --workspace=@parking/local-server run build
     startCommand: npm --workspace=@parking/database run migrate:deploy && npm --workspace=@parking/local-server run start
     healthCheckPath: /api/v1/health
     envVars:

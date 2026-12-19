@@ -35,7 +35,7 @@
    - **Root Directory:** `.` (repo root)
    - **Build Command:**
      ```bash
-     npm ci && npm run db:generate && npm --workspace=@parking/shared run build && npm --workspace=@parking/database run build && npm --workspace=@parking/local-server run build
+     npm ci --include=dev && npm run db:generate && npm --workspace=@parking/shared run build && npm --workspace=@parking/database run build && npm --workspace=@parking/local-server run build
      ```
    - **Start Command:**
      ```bash
