@@ -324,21 +324,28 @@ syncRouter.get('/pull', requirePermission(PERMISSIONS.FACILITY_VIEW), async (req
     const facility =
       (facilityId ? facilities.find((f) => f.id === facilityId) : undefined) ?? facilities[0] ?? null;
 
+    const oneYearAgo = new Date();
+    oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+
     const [vehicles, sessions, payments, files, chatMessages] = await Promise.all([
       prisma.vehicle.findMany({
         where: { deletedAt: null },
-        take: 250,
+        take: 1000,
         orderBy: { updatedAt: 'desc' },
         include: { owner: { select: { id: true, fullName: true, phoneLast4: true, version: true } } },
       }),
       prisma.parkingSession.findMany({
-        where: { deletedAt: null },
-        take: 250,
-        orderBy: { updatedAt: 'desc' },
+        where: {
+          deletedAt: null,
+          OR: [{ parkingStatus: 'PARKED' }, { entryTime: { gte: oneYearAgo } }],
+        },
+        take: 1500,
+        orderBy: { entryTime: 'desc' },
         include: { qrIdentifier: true, slot: true },
       }),
       prisma.payment.findMany({
-        take: 250,
+        where: { createdAt: { gte: oneYearAgo } },
+        take: 1500,
         orderBy: { updatedAt: 'desc' },
         include: { transactions: true },
       }),

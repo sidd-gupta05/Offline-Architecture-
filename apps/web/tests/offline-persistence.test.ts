@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { parseQRInput } from '@parking/shared';
 import { db } from '../src/db/dexie';
 import {
   assembleLocalFileBlob,
@@ -8,6 +9,7 @@ import {
   recordOfflinePayment,
   stageOfflineFile,
 } from '../src/db/offlineMutations';
+import { resolveQRFromIndexedDB } from '../src/features/qr/offlineQrHistory';
 
 describe('Offline IndexedDB persistence & transactional outbox', () => {
   const facilityId = '11111111-1111-4111-8111-111111111111';
@@ -114,5 +116,100 @@ describe('Offline IndexedDB persistence & transactional outbox', () => {
     const blob = await assembleLocalFileBlob(staged.id);
     expect(blob).not.toBeNull();
     expect(await blob!.text()).toBe('Offline PDF/Text Inspection Report');
+  });
+
+  it('retrieves past car details offline via QR scanning with 1-to-12 month history filters', async () => {
+    const vehicleId = '55555555-5555-4555-8555-555555555555';
+    await db.facilities.put({
+      id: facilityId,
+      code: 'B1-MAIN',
+      name: 'Basement Level 1',
+      localOriginUrl: 'https://park-b1.local',
+      totalCapacity: 10,
+      qrPublicToken: 'FAC-B1-MAIN',
+      updatedAt: new Date().toISOString(),
+    });
+    await db.vehicles.put({
+      id: vehicleId,
+      registrationNumber: 'MH08H3725',
+      vehicleType: 'SUV',
+      brand: 'BMW',
+      model: 'M4 Competition',
+      color: 'Black',
+      ownerId: '66666666-6666-4666-8666-666666666666',
+      ownerName: 'Rakesh Sharma',
+      ownerPhoneLast4: '7666',
+      version: 1,
+      syncStatus: 'SYNCED',
+      updatedAt: new Date().toISOString(),
+    });
+
+    const daysAgoIso = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const rateSnapshot = {
+      rateId,
+      name: 'SUV Standard',
+      vehicleType: 'SUV' as const,
+      currency: 'INR',
+      gracePeriodMins: 15,
+      baseFee: 70,
+      hourlyRate: 40,
+      dailyMaxRate: 400,
+      capturedAt: daysAgoIso(10),
+    };
+
+    const sessions = [
+      { id: 's-10d', code: 'PK-10D', entryTime: daysAgoIso(10), qr: 'ses10days1234567890.aa' },
+      { id: 's-4m', code: 'PK-4M', entryTime: daysAgoIso(120), qr: 'ses4months123456789.bb' },
+      { id: 's-10m', code: 'PK-10M', entryTime: daysAgoIso(300), qr: 'ses10months12345678.cc' },
+      { id: 's-14m', code: 'PK-14M', entryTime: daysAgoIso(430), qr: 'ses14months12345678.dd' },
+    ];
+
+    for (const s of sessions) {
+      await db.parkingSessions.put({
+        id: s.id,
+        sessionCode: s.code,
+        facilityId,
+        vehicleId,
+        registrationNumber: 'MH08H3725',
+        vehicleType: 'SUV',
+        ownerName: 'Rakesh Sharma',
+        slotId,
+        slotNumber: 'B1-A-SUV-02',
+        rateId,
+        rateSnapshot,
+        entryTime: s.entryTime,
+        exitTime: s.entryTime,
+        durationMinutes: 60,
+        calculatedFee: 70,
+        discountAmount: 0,
+        finalAmount: 70,
+        parkingStatus: 'EXITED',
+        paymentStatus: 'PAID',
+        qrPublicToken: s.qr,
+        version: 1,
+        syncStatus: 'SYNCED',
+        updatedAt: s.entryTime,
+      });
+    }
+
+    const facParsed = parseQRInput('https://park-b1.local/q/fac/FAC-B1-MAIN')!;
+    const fac1m = await resolveQRFromIndexedDB(facParsed, 1);
+    expect((fac1m?.data.pastSessions as any[]).map((x) => x.sessionCode)).toEqual(['PK-10D']);
+
+    const fac6m = await resolveQRFromIndexedDB(facParsed, 6);
+    expect((fac6m?.data.pastSessions as any[]).map((x) => x.sessionCode)).toEqual(['PK-10D', 'PK-4M']);
+
+    const fac12m = await resolveQRFromIndexedDB(facParsed, 12);
+    expect((fac12m?.data.pastSessions as any[]).map((x) => x.sessionCode)).toEqual([
+      'PK-10D',
+      'PK-4M',
+      'PK-10M',
+    ]);
+
+    const sesParsed = parseQRInput('https://park-b1.local/q/ses/ses10days1234567890.aa')!;
+    const ses12m = await resolveQRFromIndexedDB(sesParsed, 12);
+    expect((ses12m?.data.session as any).brand).toBe('BMW');
+    expect((ses12m?.data.session as any).model).toBe('M4 Competition');
+    expect((ses12m?.data.pastSessions as any[])).toHaveLength(3);
   });
 });

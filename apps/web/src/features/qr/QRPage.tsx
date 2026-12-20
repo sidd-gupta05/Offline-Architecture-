@@ -1,23 +1,33 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useParams } from 'react-router-dom';
 import { Html5Qrcode } from 'html5-qrcode';
-import { Camera, CameraOff, Search, Printer, QrCode, AlertTriangle } from 'lucide-react';
-import { buildPermanentQRUrl, calculateParkingFee, parseQRInput } from '@parking/shared';
+import { Camera, CameraOff, Search, Printer, QrCode, AlertTriangle, History } from 'lucide-react';
+import { buildPermanentQRUrl, parseQRInput } from '@parking/shared';
 import { db } from '../../db/dexie';
-import { apiFetch, apiUrl } from '../../api/client';
-import { Badge, Button, Card, CardContent, CardHeader, Input } from '../../components/ui';
+import { apiFetch, apiUrl, getStoredAuth } from '../../api/client';
+import { Badge, Button, Card, CardContent, CardHeader, Input, Select } from '../../components/ui';
 import { QRImage } from '../../components/QRDisplay';
+import {
+  clampHistoryMonths,
+  resolveQRFromIndexedDB,
+  type HistoricalSessionRow,
+} from './offlineQrHistory';
 
 interface ResolvedQRResult {
   source: 'LOCAL_SERVER' | 'OFFLINE_INDEXEDDB';
   kind: 'PERMANENT_FACILITY' | 'PERMANENT_ZONE' | 'VEHICLE_SESSION';
+  rawTokenInput: string;
   data: Record<string, unknown>;
 }
+
+const MONTH_PRESETS = [1, 3, 6, 12] as const;
 
 export function QRPage() {
   const params = useParams<{ kind?: string; token?: string }>();
   const [manualInput, setManualInput] = useState('');
+  const [monthsBack, setMonthsBack] = useState<number>(12);
+  const [historyFilter, setHistoryFilter] = useState('');
   const [scanning, setScanning] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -27,79 +37,100 @@ export function QRPage() {
   const facility = useLiveQuery(() => db.facilities.toCollection().first(), []);
   const zones = useLiveQuery(() => db.zones.toArray(), [], []);
 
-  async function resolveToken(raw: string) {
+  async function resolveToken(raw: string, requestedMonths = monthsBack) {
     setLookupError(null);
-    setResolved(null);
+    const months = clampHistoryMonths(requestedMonths);
     const parsed = parseQRInput(raw);
     if (!parsed) {
+      setResolved(null);
       setLookupError('Invalid QR code or reference format.');
       return;
     }
 
+    const auth = await getStoredAuth();
+
     if (parsed.kind === 'PERMANENT_FACILITY') {
       try {
-        const res = await fetch(apiUrl(`/api/v1/qr/facility/${encodeURIComponent(parsed.publicToken)}`));
+        const path = `/api/v1/qr/facility/${encodeURIComponent(parsed.publicToken)}?months=${months}`;
+        if (auth) {
+          const json = await apiFetch<Record<string, unknown>>(path);
+          setResolved({
+            source: 'LOCAL_SERVER',
+            kind: 'PERMANENT_FACILITY',
+            rawTokenInput: raw,
+            data: json,
+          });
+          return;
+        }
+        const res = await fetch(apiUrl(path));
         if (res.ok) {
           const json = (await res.json()) as Record<string, unknown>;
-          setResolved({ source: 'LOCAL_SERVER', kind: 'PERMANENT_FACILITY', data: json });
+          setResolved({
+            source: 'LOCAL_SERVER',
+            kind: 'PERMANENT_FACILITY',
+            rawTokenInput: raw,
+            data: json,
+          });
           return;
         }
       } catch {
-        // Fallback to local IndexedDB cache when disconnected
+        // Fallback to local IndexedDB cache when offline
       }
-      const fac = await db.facilities.where('qrPublicToken').equals(parsed.publicToken).first();
-      if (!fac) {
+
+      const offlineRes = await resolveQRFromIndexedDB(parsed, months);
+      if (!offlineRes) {
+        setResolved(null);
         setLookupError(`Permanent facility QR "${parsed.publicToken}" not found locally.`);
         return;
       }
-      const allSlots = await db.slots.toArray();
-      const allRates = await db.rates.toArray();
       setResolved({
         source: 'OFFLINE_INDEXEDDB',
         kind: 'PERMANENT_FACILITY',
-        data: {
-          retrievedAt: new Date().toISOString(),
-          facility: {
-            ...fac,
-            totalSlots: allSlots.length,
-            availableSlots: allSlots.filter((s) => s.status === 'AVAILABLE').length,
-            occupiedSlots: allSlots.filter((s) => s.status === 'OCCUPIED').length,
-            rates: allRates,
-          },
-        },
+        rawTokenInput: raw,
+        data: offlineRes.data,
       });
       return;
     }
 
     if (parsed.kind === 'PERMANENT_ZONE') {
       try {
-        const res = await fetch(apiUrl(`/api/v1/qr/zone/${encodeURIComponent(parsed.publicToken)}`));
+        const path = `/api/v1/qr/zone/${encodeURIComponent(parsed.publicToken)}?months=${months}`;
+        if (auth) {
+          const json = await apiFetch<Record<string, unknown>>(path);
+          setResolved({
+            source: 'LOCAL_SERVER',
+            kind: 'PERMANENT_ZONE',
+            rawTokenInput: raw,
+            data: json,
+          });
+          return;
+        }
+        const res = await fetch(apiUrl(path));
         if (res.ok) {
           const json = (await res.json()) as Record<string, unknown>;
-          setResolved({ source: 'LOCAL_SERVER', kind: 'PERMANENT_ZONE', data: json });
+          setResolved({
+            source: 'LOCAL_SERVER',
+            kind: 'PERMANENT_ZONE',
+            rawTokenInput: raw,
+            data: json,
+          });
           return;
         }
       } catch {
         // Fallback to IndexedDB
       }
-      const zone = await db.zones.where('qrPublicToken').equals(parsed.publicToken).first();
-      if (!zone) {
+
+      const offlineRes = await resolveQRFromIndexedDB(parsed, months);
+      if (!offlineRes) {
+        setResolved(null);
         setLookupError(`Permanent zone QR "${parsed.publicToken}" not found locally.`);
         return;
       }
-      const zoneSlots = await db.slots.where('zoneId').equals(zone.id).toArray();
       setResolved({
         source: 'OFFLINE_INDEXEDDB',
         kind: 'PERMANENT_ZONE',
-        data: {
-          retrievedAt: new Date().toISOString(),
-          zone: {
-            ...zone,
-            totalSlots: zoneSlots.length,
-            availableSlots: zoneSlots.filter((s) => s.status === 'AVAILABLE').length,
-            occupiedSlots: zoneSlots.filter((s) => s.status === 'OCCUPIED').length,
-          },
-        },
+        rawTokenInput: raw,
+        data: offlineRes.data,
       });
       return;
     }
@@ -107,49 +138,29 @@ export function QRPage() {
     // VEHICLE_SESSION QR (Protected)
     try {
       const json = await apiFetch<Record<string, unknown>>(
-        `/api/v1/qr/session/${encodeURIComponent(parsed.publicToken)}`
+        `/api/v1/qr/session/${encodeURIComponent(parsed.publicToken)}?months=${months}`
       );
-      setResolved({ source: 'LOCAL_SERVER', kind: 'VEHICLE_SESSION', data: json });
+      setResolved({
+        source: 'LOCAL_SERVER',
+        kind: 'VEHICLE_SESSION',
+        rawTokenInput: raw,
+        data: json,
+      });
       return;
     } catch {
-      // Check local IndexedDB session cache when device is disconnected from local LAN
-      const session = await db.parkingSessions
-        .where('qrPublicToken')
-        .equals(parsed.publicToken)
-        .first();
-      if (!session) {
+      const offlineRes = await resolveQRFromIndexedDB(parsed, months);
+      if (!offlineRes) {
+        setResolved(null);
         setLookupError(
           'Vehicle session QR not found in local device cache and local server is unreachable (or unauthorized).'
         );
         return;
       }
-      const payment = await db.payments.where('sessionId').equals(session.id).first();
-      const est =
-        session.parkingStatus === 'PARKED'
-          ? calculateParkingFee(session.entryTime, new Date(), session.rateSnapshot)
-          : { durationMinutes: session.durationMinutes ?? 0, calculatedFee: session.finalAmount };
-
       setResolved({
         source: 'OFFLINE_INDEXEDDB',
         kind: 'VEHICLE_SESSION',
-        data: {
-          session: {
-            id: session.id,
-            sessionCode: session.sessionCode,
-            registrationNumber: session.registrationNumber,
-            vehicleType: session.vehicleType,
-            slotNumber: session.slotNumber,
-            entryTime: session.entryTime,
-            exitTime: session.exitTime,
-            durationMinutes: est.durationMinutes,
-            estimatedOrFinalAmount:
-              session.parkingStatus === 'PARKED' ? est.calculatedFee : session.finalAmount,
-            amountPaid: payment?.amountPaid ?? 0,
-            currency: session.rateSnapshot.currency,
-            parkingStatus: session.parkingStatus,
-            paymentStatus: session.paymentStatus,
-          },
-        },
+        rawTokenInput: raw,
+        data: offlineRes.data,
       });
     }
   }
@@ -158,8 +169,16 @@ export function QRPage() {
   useEffect(() => {
     if (!params.kind || !params.token) return;
     const prefix = params.kind === 'fac' ? '/q/fac/' : params.kind === 'zone' ? '/q/zone/' : '/q/ses/';
-    void resolveToken(`${window.location.origin}${prefix}${params.token}`);
+    void resolveToken(`${window.location.origin}${prefix}${params.token}`, monthsBack);
   }, [params.kind, params.token]);
+
+  function handleChangeMonths(nextMonths: number) {
+    const clamped = clampHistoryMonths(nextMonths);
+    setMonthsBack(clamped);
+    if (resolved?.rawTokenInput) {
+      void resolveToken(resolved.rawTokenInput, clamped);
+    }
+  }
 
   async function startCamera() {
     setCameraError(null);
@@ -173,7 +192,7 @@ export function QRPage() {
         (decodedText) => {
           void stopCamera();
           setManualInput(decodedText);
-          void resolveToken(decodedText);
+          void resolveToken(decodedText, monthsBack);
         },
         () => {
           // ignore per-frame scan misses
@@ -208,6 +227,20 @@ export function QRPage() {
     };
   }, []);
 
+  const pastSessions = useMemo(() => {
+    const rawList = (resolved?.data?.pastSessions as HistoricalSessionRow[] | undefined) ?? [];
+    const q = historyFilter.trim().toLowerCase();
+    if (!q) return rawList;
+    return rawList.filter(
+      (s) =>
+        s.registrationNumber.toLowerCase().includes(q) ||
+        s.slotNumber.toLowerCase().includes(q) ||
+        s.sessionCode.toLowerCase().includes(q) ||
+        (s.brand?.toLowerCase().includes(q) ?? false) ||
+        (s.model?.toLowerCase().includes(q) ?? false)
+    );
+  }, [resolved, historyFilter]);
+
   const originUrl = facility?.localOriginUrl || window.location.origin;
 
   return (
@@ -222,11 +255,11 @@ export function QRPage() {
               <QrCode className="h-4 w-4 text-teal-700" /> Scan Facility or Vehicle Session QR
             </h3>
             <p className="text-xs text-slate-500">
-              Works offline via IndexedDB cache or over basement Wi-Fi LAN
+              Retrieves live data or up to 1 year of offline history directly from device storage
             </p>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               {!scanning ? (
                 <Button type="button" onClick={() => void startCamera()}>
                   <Camera className="h-4 w-4" /> Start Camera Scanner
@@ -236,6 +269,38 @@ export function QRPage() {
                   <CameraOff className="h-4 w-4" /> Stop Camera
                 </Button>
               )}
+
+              {/* History Lookback Filter (1–12 months / up to 1 year) */}
+              <div className="flex items-center gap-1.5 text-xs">
+                <History className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="text-zinc-600 font-medium">History:</span>
+                <Select
+                  value={String(monthsBack)}
+                  onChange={(e) => handleChangeMonths(Number(e.target.value))}
+                  className="w-36 py-1 text-xs"
+                  aria-label="History lookback months"
+                >
+                  {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                    <option key={m} value={m}>
+                      Last {m} {m === 1 ? 'Month' : 'Months'} {m === 12 ? '(1 Year)' : ''}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {MONTH_PRESETS.map((m) => (
+                <Button
+                  key={m}
+                  type="button"
+                  size="sm"
+                  variant={monthsBack === m ? 'primary' : 'outline'}
+                  onClick={() => handleChangeMonths(m)}
+                >
+                  {m === 12 ? '1 Year (12M)' : `${m}M`}
+                </Button>
+              ))}
             </div>
 
             {cameraError && (
@@ -250,7 +315,7 @@ export function QRPage() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void resolveToken(manualInput);
+                void resolveToken(manualInput, monthsBack);
               }}
               className="flex gap-2"
             >
@@ -271,8 +336,8 @@ export function QRPage() {
             )}
 
             {resolved && (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs space-y-3">
-                <div className="flex items-center justify-between">
+              <div className="space-y-3 rounded-lg border border-stone-200 bg-stone-50 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Badge tone="info">
                     {resolved.kind === 'PERMANENT_FACILITY'
                       ? 'Parking Facility'
@@ -280,21 +345,24 @@ export function QRPage() {
                         ? 'Parking Zone'
                         : 'Vehicle Session'}
                   </Badge>
-                  <Badge tone={resolved.source === 'LOCAL_SERVER' ? 'success' : 'warning'}>
-                    {resolved.source === 'LOCAL_SERVER' ? 'Live Local Server' : 'Offline Device Cache'}
-                  </Badge>
+                  <div className="flex items-center gap-1.5">
+                    <Badge tone="neutral">Last {monthsBack}M</Badge>
+                    <Badge tone={resolved.source === 'LOCAL_SERVER' ? 'success' : 'warning'}>
+                      {resolved.source === 'LOCAL_SERVER' ? 'Live Server' : 'Offline Device Cache'}
+                    </Badge>
+                  </div>
                 </div>
 
                 {resolved.kind === 'PERMANENT_FACILITY' && (() => {
                   const fac = resolved.data.facility as Record<string, any> | undefined;
                   if (!fac) return null;
                   return (
-                    <div className="space-y-2 rounded-lg bg-white p-3 border border-slate-200">
-                      <p className="text-sm font-bold text-slate-900">{fac.name}</p>
+                    <div className="space-y-2 rounded-lg border border-stone-200 bg-white p-3">
+                      <p className="text-sm font-bold text-zinc-900">{fac.name}</p>
                       <div className="grid grid-cols-3 gap-2 text-center">
-                        <div className="rounded bg-slate-50 p-2">
-                          <div className="text-slate-500">Total</div>
-                          <div className="text-base font-bold text-slate-900">{fac.totalSlots ?? 0}</div>
+                        <div className="rounded bg-stone-50 p-2">
+                          <div className="text-zinc-500">Total</div>
+                          <div className="text-base font-bold text-zinc-900">{fac.totalSlots ?? 0}</div>
                         </div>
                         <div className="rounded bg-emerald-50 p-2">
                           <div className="text-emerald-700">Available</div>
@@ -313,9 +381,9 @@ export function QRPage() {
                   const zone = resolved.data.zone as Record<string, any> | undefined;
                   if (!zone) return null;
                   return (
-                    <div className="space-y-2 rounded-lg bg-white p-3 border border-slate-200">
-                      <p className="text-sm font-bold text-slate-900">{zone.name}</p>
-                      <p className="text-slate-600">
+                    <div className="space-y-2 rounded-lg border border-stone-200 bg-white p-3">
+                      <p className="text-sm font-bold text-zinc-900">{zone.name}</p>
+                      <p className="text-zinc-600">
                         Floor {zone.floorLevel} · {zone.availableSlots ?? 0} of {zone.totalSlots ?? 0} slots available
                       </p>
                     </div>
@@ -324,27 +392,118 @@ export function QRPage() {
 
                 {resolved.kind === 'VEHICLE_SESSION' && (() => {
                   const s = resolved.data.session as Record<string, any> | undefined;
+                  const summary = resolved.data.historySummary as
+                    | { totalVisits: number; totalPaid: number }
+                    | undefined;
                   if (!s) return null;
                   return (
-                    <div className="space-y-1.5 rounded-lg bg-white p-3 border border-slate-200">
+                    <div className="space-y-2 rounded-lg border border-stone-200 bg-white p-3">
                       <div className="flex items-center justify-between">
-                        <span className="font-mono text-sm font-bold text-slate-900">{s.registrationNumber}</span>
-                        <Badge tone={s.parkingStatus === 'PARKED' ? 'info' : 'neutral'}>{s.parkingStatus}</Badge>
+                        <div>
+                          <span className="font-mono text-sm font-bold text-zinc-900">
+                            {s.registrationNumber}
+                          </span>
+                          {(s.brand || s.model || s.color) && (
+                            <span className="ml-2 text-zinc-600">
+                              {[s.brand, s.model, s.color ? `(${s.color})` : ''].filter(Boolean).join(' ')}
+                            </span>
+                          )}
+                        </div>
+                        <Badge tone={s.parkingStatus === 'PARKED' ? 'info' : 'neutral'}>
+                          {s.parkingStatus}
+                        </Badge>
                       </div>
-                      <div className="grid grid-cols-2 gap-1 text-slate-600 pt-1">
-                        <span>Ticket: <strong className="text-slate-900">{s.sessionCode}</strong></span>
-                        <span>Type: <strong className="text-slate-900">{s.vehicleType}</strong></span>
-                        <span>Slot: <strong className="text-slate-900">{s.slotNumber}</strong></span>
-                        <span>Duration: <strong className="text-slate-900">{s.durationMinutes ?? 0} mins</strong></span>
-                        <span>Amount: <strong className="text-slate-900">₹{Number(s.estimatedOrFinalAmount ?? 0).toFixed(2)}</strong></span>
-                        <span>Payment: <strong className="text-slate-900">{s.paymentStatus}</strong></span>
+                      <div className="grid grid-cols-2 gap-1 pt-1 text-zinc-600">
+                        <span>Ticket: <strong className="text-zinc-900">{s.sessionCode}</strong></span>
+                        <span>Type: <strong className="text-zinc-900">{s.vehicleType}</strong></span>
+                        <span>Slot: <strong className="text-zinc-900">{s.slotNumber}</strong></span>
+                        <span>Duration: <strong className="text-zinc-900">{s.durationMinutes ?? 0} mins</strong></span>
+                        <span>Amount: <strong className="text-zinc-900">₹{Number(s.estimatedOrFinalAmount ?? 0).toFixed(2)}</strong></span>
+                        <span>Payment: <strong className="text-zinc-900">{s.paymentStatus}</strong></span>
+                        {s.ownerDisplayName && (
+                          <span>Owner: <strong className="text-zinc-900">{s.ownerDisplayName}</strong></span>
+                        )}
+                        {s.ownerPhoneMasked && (
+                          <span>Contact: <strong className="text-zinc-900">{s.ownerPhoneMasked}</strong></span>
+                        )}
                       </div>
-                      <div className="text-[11px] text-slate-500 pt-1">
+                      <div className="pt-1 text-[11px] text-zinc-500">
                         Entry: {s.entryTime ? new Date(s.entryTime).toLocaleString() : '—'}
+                        {s.exitTime ? ` · Exit: ${new Date(s.exitTime).toLocaleString()}` : ''}
                       </div>
+                      {summary && (
+                        <div className="flex flex-wrap gap-3 border-t border-stone-100 pt-2 text-[11px] font-medium text-teal-800">
+                          <span>Visits ({monthsBack}M): {summary.totalVisits}</span>
+                          <span>Total Paid ({monthsBack}M): ₹{Number(summary.totalPaid ?? 0).toFixed(2)}</span>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
+
+                {/* Past Car Details & Parking History (1–12 Months Offline/Online) */}
+                <div className="space-y-2 rounded-lg border border-stone-200 bg-white p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-semibold text-zinc-900">
+                      Past Car Details ({pastSessions.length} in last {monthsBack}{' '}
+                      {monthsBack === 1 ? 'month' : 'months'})
+                    </h4>
+                    <Input
+                      value={historyFilter}
+                      onChange={(e) => setHistoryFilter(e.target.value)}
+                      placeholder="Filter plate, model, slot…"
+                      className="w-44 py-1 text-xs"
+                    />
+                  </div>
+                  {pastSessions.length === 0 ? (
+                    <p className="py-2 text-zinc-500">
+                      No vehicle sessions found in the last {monthsBack}{' '}
+                      {monthsBack === 1 ? 'month' : 'months'}.
+                    </p>
+                  ) : (
+                    <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                      {pastSessions.map((ps) => (
+                        <div
+                          key={ps.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-stone-200 bg-stone-50 p-2"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-zinc-900">
+                                {ps.registrationNumber}
+                              </span>
+                              <span className="text-zinc-600">
+                                {ps.vehicleType}
+                                {ps.brand ? ` · ${ps.brand} ${ps.model ?? ''}` : ''}
+                                {ps.color ? ` (${ps.color})` : ''}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-zinc-500">
+                              {ps.sessionCode} · Slot {ps.slotNumber} ·{' '}
+                              {new Date(ps.entryTime).toLocaleDateString()}{' '}
+                              {new Date(ps.entryTime).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                              {ps.exitTime ? ` → ${new Date(ps.exitTime).toLocaleDateString()}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-zinc-900">
+                              ₹{Number(ps.finalAmount ?? 0).toFixed(2)}
+                            </span>
+                            <Badge tone={ps.parkingStatus === 'PARKED' ? 'info' : 'neutral'}>
+                              {ps.parkingStatus}
+                            </Badge>
+                            <Badge tone={ps.paymentStatus === 'PAID' ? 'success' : 'warning'}>
+                              {ps.paymentStatus}
+                            </Badge>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </CardContent>
@@ -379,7 +538,7 @@ export function QRPage() {
                     size="sm"
                     variant="ghost"
                     className="mt-1 px-0 text-teal-700"
-                    onClick={() => void resolveToken(facility.qrPublicToken)}
+                    onClick={() => void resolveToken(facility.qrPublicToken, monthsBack)}
                   >
                     Test Facility QR Lookup →
                   </Button>
