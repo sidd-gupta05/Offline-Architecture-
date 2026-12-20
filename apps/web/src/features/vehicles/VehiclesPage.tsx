@@ -170,7 +170,10 @@ export function VehiclesPage() {
     });
     setSelectedVehicle({ ...vehicle, color: editColor.trim(), version: vehicle.version + 1, syncStatus: 'PENDING' });
     setEditColor('');
-    void syncEngine.runSyncCycle();
+    await syncEngine.runSyncCycle(true);
+    setSelectedVehicle((prev) =>
+      prev ? { ...prev, syncStatus: syncEngine.getState().localServerReachable ? 'SYNCED' : 'PENDING' } : prev
+    );
   }
 
   return (

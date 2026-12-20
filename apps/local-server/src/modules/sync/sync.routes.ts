@@ -350,6 +350,9 @@ syncRouter.get('/pull', requirePermission(PERMISSIONS.FACILITY_VIEW), async (req
       prisma.chatMessage.findMany({
         take: 100,
         orderBy: { createdAt: 'desc' },
+        include: {
+          sender: { select: { id: true, fullName: true } },
+        },
       }),
     ]);
 

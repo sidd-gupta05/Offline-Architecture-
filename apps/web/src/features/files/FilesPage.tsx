@@ -43,9 +43,12 @@ export function FilesPage() {
         sessionId: sessionId || undefined,
       });
       setStatusMsg(
-        `Saved locally in IndexedDB (${staged.totalChunks} chunk(s), SHA-256: ${staged.sha256Checksum.slice(0, 12)}…). Ready for preview & sync.`
+        `Saved on device (${staged.totalChunks} chunk(s)). Uploading & syncing automatically…`
       );
-      void syncEngine.runSyncCycle();
+      await syncEngine.runSyncCycle(true);
+      if (syncEngine.getState().localServerReachable) {
+        setStatusMsg(`Uploaded & synchronized (${staged.originalName}).`);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to stage file');
     } finally {

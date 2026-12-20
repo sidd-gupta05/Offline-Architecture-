@@ -9,7 +9,7 @@ let ioInstance: SocketIOServer | null = null;
 
 export function initSocketIO(httpServer: http.Server): SocketIOServer {
   const env = getEnv();
-  const allowedOrigins = env.CORS_ALLOWED_ORIGINS.split(',').map((o) => o.trim());
+  const allowedOrigins = env.CORS_ALLOWED_ORIGINS.split(',').map((o) => o.trim().replace(/\/+$/, ''));
 
   const io = new SocketIOServer(httpServer, {
     cors: {

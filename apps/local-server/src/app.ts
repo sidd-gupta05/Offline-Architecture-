@@ -21,7 +21,7 @@ import { opsRouter } from './modules/ops/ops.routes.js';
 export function createLocalApp() {
   const env = getEnv();
   const app = express();
-  const allowedOrigins = env.CORS_ALLOWED_ORIGINS.split(',').map((s) => s.trim());
+  const allowedOrigins = env.CORS_ALLOWED_ORIGINS.split(',').map((s) => s.trim().replace(/\/+$/, ''));
 
   app.set('trust proxy', 1);
 

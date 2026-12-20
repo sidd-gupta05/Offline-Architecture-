@@ -10,7 +10,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().optional(),
   LOCAL_SERVER_PORT: z.coerce.number().int().positive().default(4000),
-  LOCAL_ORIGIN_URL: z.string().url().default('https://park-b1.local'),
+  LOCAL_ORIGIN_URL: z.string().trim().url().default('https://park-b1.local'),
   CORS_ALLOWED_ORIGINS: z.string().default('http://localhost:5173,https://localhost:5173'),
   CROSS_ORIGIN_COOKIES: z.coerce.boolean().default(false),
   ENABLE_LOCAL_CRON_BACKUPS: z.coerce.boolean().default(true),

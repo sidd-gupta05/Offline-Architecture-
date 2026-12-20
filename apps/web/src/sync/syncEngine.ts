@@ -113,7 +113,7 @@ class OfflineSyncEngine {
     try {
       const res = await fetch(apiUrl('/api/v1/health'), {
         method: 'GET',
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(10_000),
       });
       this.state.localServerReachable = res.ok;
       this.emit();
@@ -125,11 +125,17 @@ class OfflineSyncEngine {
     }
   }
 
+  private syncStartedAt = 0;
+
   async runSyncCycle(force = false): Promise<void> {
     if (this.state.isSyncing) {
-      this.resyncRequested = true;
-      this.resyncForce = this.resyncForce || force;
-      return;
+      // Safety valve: if a previous request hung for > 45s on flaky mobile network, allow recovery
+      if (Date.now() - this.syncStartedAt < 45_000) {
+        this.resyncRequested = true;
+        this.resyncForce = this.resyncForce || force;
+        return;
+      }
+      this.state.isSyncing = false;
     }
     this.state.browserOnline = navigator.onLine;
 
@@ -145,18 +151,21 @@ class OfflineSyncEngine {
     if (!auth?.accessToken || !device) return;
 
     this.state.isSyncing = true;
+    this.syncStartedAt = Date.now();
     this.state.lastError = null;
     this.emit();
 
     try {
       const nowIso = new Date().toISOString();
-      const candidates = await db.outbox
-        .where('syncStatus')
-        .anyOf('PENDING', 'FAILED')
-        .toArray();
+      const allOutbox = await db.outbox.toArray();
+      const statusByOpId = new Map(allOutbox.map((o) => [o.id, o.syncStatus]));
 
-      const eligible = candidates
-        .filter((item) => effectiveForce || !item.nextRetryAt || item.nextRetryAt <= nowIso)
+      const eligible = allOutbox
+        .filter(
+          (item) =>
+            (item.syncStatus === 'PENDING' || item.syncStatus === 'FAILED') &&
+            (effectiveForce || !item.nextRetryAt || item.nextRetryAt <= nowIso)
+        )
         .sort((a, b) => {
           const prioA = ENTITY_SYNC_PRIORITY[a.entityType] ?? 99;
           const prioB = ENTITY_SYNC_PRIORITY[b.entityType] ?? 99;
@@ -164,25 +173,28 @@ class OfflineSyncEngine {
           return a.createdAt.localeCompare(b.createdAt);
         });
 
-      // Separate file uploads from transactional JSON operations
+      // Build topological dataOps batch: an op is eligible if its parent is SYNCED or already earlier in this batch
       const dataOps: OutboxItem[] = [];
-      const fileOps: OutboxItem[] = [];
+      const includedDataIds = new Set<string>();
+      const candidateFiles: OutboxItem[] = [];
 
       for (const op of eligible) {
+        if (op.entityType === 'FILE_METADATA' && op.operationType === 'FILE_UPLOAD') {
+          candidateFiles.push(op);
+          continue;
+        }
         if (op.dependsOnId) {
-          const parent = await db.outbox.get(op.dependsOnId);
-          if (parent && parent.syncStatus !== 'SYNCED') {
-            continue; // Wait until parent is synced
+          const parentStatus = statusByOpId.get(op.dependsOnId);
+          const parentInBatch = includedDataIds.has(op.dependsOnId);
+          if (parentStatus && parentStatus !== 'SYNCED' && !parentInBatch) {
+            continue;
           }
         }
-        if (op.entityType === 'FILE_METADATA' && op.operationType === 'FILE_UPLOAD') {
-          fileOps.push(op);
-        } else {
-          dataOps.push(op);
-        }
+        dataOps.push(op);
+        includedDataIds.add(op.id);
       }
 
-      // 1. Push transactional data operations
+      // 1. Push transactional data operations in one topological batch
       if (dataOps.length > 0) {
         await db.outbox
           .where('id')
@@ -225,7 +237,8 @@ class OfflineSyncEngine {
               lastError: null,
               updatedAt: new Date().toISOString(),
             });
-            await markEntitySynced(existing.entityType, existing.entityId);
+            statusByOpId.set(r.operationId, 'SYNCED');
+            await updateEntitySyncStatus(existing.entityType, existing.entityId, 'SYNCED');
           } else if (r.status === 'CONFLICT') {
             await db.outbox.update(r.operationId, {
               syncStatus: 'CONFLICT',
@@ -233,6 +246,8 @@ class OfflineSyncEngine {
               serverRecord: r.serverRecord ?? null,
               updatedAt: new Date().toISOString(),
             });
+            statusByOpId.set(r.operationId, 'CONFLICT');
+            await updateEntitySyncStatus(existing.entityType, existing.entityId, 'CONFLICT');
           } else {
             const delay = calculateNextRetryDelayMs(existing.retryCount);
             await db.outbox.update(r.operationId, {
@@ -242,12 +257,20 @@ class OfflineSyncEngine {
               lastError: r.error ?? 'Sync failed',
               updatedAt: new Date().toISOString(),
             });
+            statusByOpId.set(r.operationId, 'FAILED');
+            await updateEntitySyncStatus(existing.entityType, existing.entityId, 'FAILED');
           }
         }
       }
 
-      // 2. Push resumable chunked file uploads
-      for (const fileOp of fileOps) {
+      // 2. Push resumable chunked file uploads whose dependencies (if any) are now SYNCED
+      for (const fileOp of candidateFiles) {
+        if (fileOp.dependsOnId) {
+          const parentStatus = statusByOpId.get(fileOp.dependsOnId);
+          if (parentStatus && parentStatus !== 'SYNCED') {
+            continue;
+          }
+        }
         await this.syncFileOperation(fileOp);
       }
 
@@ -258,6 +281,16 @@ class OfflineSyncEngine {
       this.state.lastSuccessfulSyncAt = syncedAt;
       await db.syncMeta.put({ key: 'lastSuccessfulSyncAt', value: syncedAt, updatedAt: syncedAt });
     } catch (err) {
+      // Revert any stuck PROCESSING items from failed HTTP transport back to FAILED/PENDING
+      await db.outbox
+        .where('syncStatus')
+        .equals('PROCESSING')
+        .modify({
+          syncStatus: 'FAILED',
+          nextRetryAt: new Date(Date.now() + 2000).toISOString(),
+          lastError: err instanceof Error ? err.message : 'Network interruption during sync',
+          updatedAt: new Date().toISOString(),
+        });
       this.state.lastError = err instanceof Error ? err.message : 'Sync interrupted';
     } finally {
       this.state.isSyncing = false;
@@ -477,6 +510,35 @@ class OfflineSyncEngine {
           syncStatus: 'PENDING' | 'PROCESSING' | 'SYNCED' | 'FAILED' | 'CONFLICT';
         }>;
       }>;
+      files?: Array<{
+        id: string;
+        originalName: string;
+        mimeType: string;
+        extension: string;
+        sizeBytes: number;
+        sha256Checksum: string;
+        totalChunks: number;
+        uploadedChunks: number;
+        uploadStatus:
+          | 'PENDING_LOCAL'
+          | 'UPLOADING_LOCAL'
+          | 'STORED_LOCAL'
+          | 'SYNCING_CLOUD'
+          | 'SYNCED_CLOUD'
+          | 'FAILED'
+          | 'CORRUPTED';
+        vehicleId?: string | null;
+        sessionId?: string | null;
+        createdAt: string;
+      }>;
+      chatMessages?: Array<{
+        id: string;
+        sessionId?: string | null;
+        channel: string;
+        messageText: string;
+        createdAt: string;
+        sender?: { fullName: string } | null;
+      }>;
     }>('/api/v1/sync/pull');
 
     // Never overwrite local entities that have unsynced outbox items pending!
@@ -497,6 +559,8 @@ class OfflineSyncEngine {
         db.parkingSessions,
         db.payments,
         db.paymentTransactions,
+        db.files,
+        db.chatMessages,
       ],
       async () => {
         const facilityList = data.facilities && data.facilities.length > 0
@@ -559,7 +623,8 @@ class OfflineSyncEngine {
             ownerName: v.owner.fullName,
             ownerPhoneLast4: v.owner.phoneLast4,
             version: v.version,
-            syncStatus: v.syncStatus,
+            // Record exists on authoritative server & has no pending local outbox changes
+            syncStatus: 'SYNCED',
             updatedAt: v.updatedAt,
           });
         }
@@ -589,7 +654,7 @@ class OfflineSyncEngine {
             paymentStatus: s.paymentStatus,
             qrPublicToken: s.qrIdentifier?.publicToken ?? '',
             version: s.version,
-            syncStatus: s.syncStatus,
+            syncStatus: 'SYNCED',
             updatedAt: s.updatedAt,
           });
         }
@@ -606,28 +671,79 @@ class OfflineSyncEngine {
               currency: p.currency,
               paymentStatus: p.paymentStatus,
               version: p.version,
-              syncStatus: p.syncStatus,
+              syncStatus: 'SYNCED',
               updatedAt: p.updatedAt,
             });
           }
           for (const t of p.transactions) {
             if (!activePendingEntityIds.has(t.id)) {
-              await db.paymentTransactions.put(t);
+              await db.paymentTransactions.put({
+                ...t,
+                syncStatus: 'SYNCED',
+              });
             }
           }
+        }
+
+        for (const f of data.files ?? []) {
+          if (activePendingEntityIds.has(f.id)) continue;
+          const existingLocal = await db.files.get(f.id);
+          await db.files.put({
+            id: f.id,
+            originalName: f.originalName,
+            mimeType: f.mimeType,
+            extension: f.extension,
+            sizeBytes: f.sizeBytes,
+            sha256Checksum: f.sha256Checksum,
+            totalChunks: f.totalChunks,
+            uploadedChunks: f.uploadedChunks,
+            uploadStatus: f.uploadStatus,
+            vehicleId: f.vehicleId ?? null,
+            sessionId: f.sessionId ?? null,
+            hasLocalBlob: existingLocal?.hasLocalBlob ?? false,
+            syncStatus: 'SYNCED',
+            createdAt: f.createdAt,
+          });
+        }
+
+        for (const m of data.chatMessages ?? []) {
+          if (activePendingEntityIds.has(m.id)) continue;
+          await db.chatMessages.put({
+            id: m.id,
+            sessionId: m.sessionId ?? null,
+            senderName: m.sender?.fullName ?? 'Staff',
+            channel: m.channel,
+            messageText: m.messageText,
+            syncStatus: 'SYNCED',
+            createdAt: m.createdAt,
+          });
         }
       }
     );
   }
 }
 
-async function markEntitySynced(entityType: string, entityId: string): Promise<void> {
-  if (entityType === 'VEHICLE') await db.vehicles.update(entityId, { syncStatus: 'SYNCED' });
-  if (entityType === 'VEHICLE_OWNER') await db.vehicleOwners.update(entityId, { syncStatus: 'SYNCED' });
-  if (entityType === 'PARKING_SESSION') await db.parkingSessions.update(entityId, { syncStatus: 'SYNCED' });
-  if (entityType === 'PAYMENT') await db.payments.update(entityId, { syncStatus: 'SYNCED' });
+async function updateEntitySyncStatus(
+  entityType: string,
+  entityId: string,
+  status: 'SYNCED' | 'FAILED' | 'CONFLICT'
+): Promise<void> {
+  if (entityType === 'VEHICLE') await db.vehicles.update(entityId, { syncStatus: status });
+  if (entityType === 'VEHICLE_OWNER') await db.vehicleOwners.update(entityId, { syncStatus: status });
+  if (entityType === 'PARKING_SESSION') await db.parkingSessions.update(entityId, { syncStatus: status });
+  if (entityType === 'PAYMENT') await db.payments.update(entityId, { syncStatus: status });
+  if (entityType === 'CHAT_MESSAGE') await db.chatMessages.update(entityId, { syncStatus: status });
+  if (entityType === 'FILE_METADATA') await db.files.update(entityId, { syncStatus: status });
   if (entityType === 'PAYMENT_TRANSACTION') {
-    await db.paymentTransactions.update(entityId, { syncStatus: 'SYNCED' });
+    await db.paymentTransactions.update(entityId, { syncStatus: status });
+    const tx = await db.paymentTransactions.get(entityId);
+    if (tx) {
+      await db.payments.update(tx.paymentId, { syncStatus: status });
+      const pay = await db.payments.get(tx.paymentId);
+      if (pay) {
+        await db.parkingSessions.update(pay.sessionId, { syncStatus: status });
+      }
+    }
   }
 }
 

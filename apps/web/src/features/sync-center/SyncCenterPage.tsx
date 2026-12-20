@@ -83,7 +83,7 @@ export function SyncCenterPage() {
     });
 
     setChatText('');
-    void syncEngine.runSyncCycle();
+    await syncEngine.runSyncCycle(true);
   }
 
   return (
